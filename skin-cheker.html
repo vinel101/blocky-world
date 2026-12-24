@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Skin Checker</title>
+<style>
+body{margin:0;background:#222;color:#fff;font-family:'Consolas','Courier New',monospace;overflow:hidden}
+#wrap{display:flex;flex-direction:column;align-items:center;padding:20px}
+canvas{border:2px solid #555;image-rendering:pixelated;cursor:crosshair;max-width:90vw;max-height:80vh}
+#info{margin-top:16px;font-size:18px;color:#7ad97a;font-weight:bold;background:#111;padding:10px 20px;border-radius:6px;min-width:400px;text-align:center}
+#hint{margin-top:10px;font-size:14px;color:#aaa;text-align:center;max-width:800px;line-height:20px}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="cv"></canvas>
+<div id="info">Наведи мышь на картинку</div>
+<div id="hint">
+Открой свой <b>skin.png.png</b> в этой странице: нажми <b>Ctrl+O</b> и выбери файл.<br>
+Наведи мышь на левый верхний угол части тела — увидишь координаты.<br>
+Скинь эти координаты мне — я подгоню код.
+</div>
+</div>
+
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const info = document.getElementById('info');
+let img = null;
+let scale = 1;
+
+function draw(){
+    if (!img) return;
+    const maxW = window.innerWidth * 0.85;
+    const maxH = window.innerHeight * 0.75;
+    scale = Math.min(maxW / img.width, maxH / img.height);
+    cv.width = img.width * scale;
+    cv.height = img.height * scale;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, 0, 0, cv.width, cv.height);
+
+    // Сетка 128×128
+    ctx.strokeStyle = 'rgba(255,0,0,0.5)';
+    ctx.lineWidth = 1;
+    const step = 128 * scale;
+    for (let x = 0; x <= img.width; x += 128){
+        ctx.beginPath();
+        ctx.moveTo(x * scale, 0);
+        ctx.lineTo(x * scale, cv.height);
+        ctx.stroke();
+    }
+    for (let y = 0; y <= img.height; y += 128){
+        ctx.beginPath();
+        ctx.moveTo(0, y * scale);
+        ctx.lineTo(cv.width, y * scale);
+        ctx.stroke();
+    }
+    // Толстая линия каждые 128
+    ctx.strokeStyle = 'rgba(0,255,0,0.8)';
+    ctx.lineWidth = 2;
+    for (let x = 0; x <= img.width; x += 128){
+        ctx.beginPath();
+        ctx.moveTo(x * scale, 0);
+        ctx.lineTo(x * scale, cv.height);
+        ctx.stroke();
+    }
+    for (let y = 0; y <= img.height; y += 128){
+        ctx.beginPath();
+        ctx.moveTo(0, y * scale);
+        ctx.lineTo(cv.width, y * scale);
+        ctx.stroke();
+    }
+
+    // Подписи координат в узлах сетки
+    ctx.font = 'bold 11px Consolas';
+    ctx.fillStyle = '#ff0';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    for (let x = 0; x <= img.width; x += 128){
+        for (let y = 0; y <= img.height; y += 128){
+            const label = x + ',' + y;
+            ctx.strokeText(label, x * scale + 4, y * scale + 14);
+            ctx.fillText(label, x * scale + 4, y * scale + 14);
+        }
+    }
+}
+
+cv.addEventListener('mousemove', (e)=>{
+    if (!img) return;
+    const rect = cv.getBoundingClientRect();
+    const px = Math.floor((e.clientX - rect.left) / scale);
+    const py = Math.floor((e.clientY - rect.top) / scale);
+    // Цвет пикселя
+    const data = ctx.getImageData(e.clientX - rect.left, e.clientY - rect.top, 1, 1).data;
+    const hex = '#' + [data[0], data[1], data[2]].map(c => c.toString(16).padStart(2, '0')).join('');
+    info.textContent = `X: ${px}   Y: ${py}   цвет: ${hex}`;
+});
+
+document.addEventListener('keydown', (e)=>{
+    if (e.ctrlKey && e.code === 'KeyO'){
+        e.preventDefault();
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/png,image/*';
+        input.onchange = (ev)=>{
+            const file = ev.target.files[0];
+            if (!file) return;
+            const url = URL.createObjectURL(file);
+            const image = new Image();
+            image.onload = ()=>{ img = image; draw(); };
+            image.src = url;
+        };
+        input.click();
+    }
+});
+
+window.addEventListener('resize', draw);
+
+// Автоподсказка — если файл skin.png.png лежит рядом, попробуем загрузить
+const tryAuto = new Image();
+tryAuto.onload = ()=>{ img = tryAuto; draw(); };
+tryAuto.onerror = ()=>{};
+tryAuto.src = 'skin.png.png';
+
+</script>
+</body>
+</html>

@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Редактор скинов 512×512 с сеткой</title>
+<style>
+body{margin:0;background:#1e1e1e;color:#fff;font-family:'Segoe UI',Arial,sans-serif;height:100vh;overflow:hidden}
+#top{background:#252526;padding:8px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid #333}
+#top h2{margin:0;font-size:14px;color:#ccc;font-weight:normal}
+button{background:#3c3c3c;border:1px solid #555;color:#fff;padding:6px 14px;border-radius:4px;cursor:pointer;font-size:13px;font-family:inherit}
+button:hover{background:#4a4a4a}
+button.active{background:#0e639c;border-color:#1177bb}
+button.primary{background:#2d7d2d;border-color:#3a9a3a}
+button.primary:hover{background:#3a9a3a}
+input[type=color]{width:36px;height:30px;border:1px solid #555;background:transparent;cursor:pointer;border-radius:4px}
+#main{display:flex;height:calc(100vh - 53px)}
+#right{flex:1;position:relative;background:#1e1e1e}
+#left{flex:0 0 300px;background:#252526;padding:12px;display:flex;flex-direction:column;gap:10px;border-right:1px solid #333;overflow-y:auto}
+#miniMapWrap{position:relative;width:256px;height:256px;border:1px solid #444;background:#000}
+#miniMap{width:256px;height:256px;image-rendering:pixelated;display:block}
+#hint{font-size:12px;color:#aaa;line-height:18px}
+#hint b{color:#7ad97a}
+#status{font-size:12px;color:#6c6;margin-top:auto}
+canvas#modelCanvas{display:block}
+</style>
+</head>
+<body>
+
+<div id="top">
+<h2>Кисть:</h2>
+<button id="toolPen" class="active">✏️ Рисовать</button>
+<button id="toolEraser">🧽 Ластик</button>
+<button id="toolPick">🎯 Пипетка</button>
+<input type="color" id="colorPicker" value="#e0c020">
+<button id="uploadBtn">📁 Загрузить PNG</button>
+<button id="downloadBtn" class="primary">💾 Скачать PNG (512×512)</button>
+<input type="file" id="fileInput" accept="image/png" style="display:none">
+</div>
+
+<div id="main">
+<div id="left">
+<h2 style="margin:0;font-size:13px;color:#ccc;">Карта развёртки (для обзора)</h2>
+<div id="miniMapWrap">
+<canvas id="miniMap" width="512" height="512"></canvas>
+</div>
+<div id="hint">
+<b>Как рисовать:</b><br>
+Тыкай мышкой прямо в 3D-модель справа.<br>
+Каждый клик — <b>один пиксель Minecraft</b> (блок 8×8).<br>
+Зажми и веди — рисуешь линию.<br>
+<b>ЛКМ по пустому месту</b> — вращать модель.<br>
+<b>Колёсико</b> — приблизить/отдалить.<br>
+<b>Пипетка</b> — взять цвет с модели.
+</div>
+<div id="status">Готово. 512×512</div>
+</div>
+
+<div id="right">
+<canvas id="modelCanvas"></canvas>
+</div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const TEX_SIZE = 512;
+const UNIT = 8; // 1 "пиксель Minecraft" = 8×8 на 512
+
+// ================== КАНВАС СКИНА ==================
+const skinCanvas = document.createElement('canvas');
+skinCanvas.width = TEX_SIZE;
+skinCanvas.height = TEX_SIZE;
+const sctx = skinCanvas.getContext('2d');
+sctx.fillStyle = '#000000';
+sctx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+sctx.imageSmoothingEnabled = false;
+
+// ================== МИНИ-КАРТА ==================
+const miniMap = document.getElementById('miniMap');
+const mctx = miniMap.getContext('2d');
+mctx.imageSmoothingEnabled = false;
+
+function redrawMiniMap() {
+    mctx.clearRect(0, 0, 512, 512);
+    // Фон
+    mctx.fillStyle = '#000';
+    mctx.fillRect(0, 0, 512, 512);
+    // Скин (уменьшенный до 256)
+    mctx.drawImage(skinCanvas, 0, 0, 512, 512);
+    // Сетка каждые 64 пикселя мини-карты (то есть каждые 128 на 512 → это "границы зон")
+    // НЕ рисуем сетку тут, чтобы не мешала. Просто показываем скин.
+}
+
+// ================== UV РАЗВЁРТКА ==================
+function applyMinecraftUV(geo, frontX, frontY, w, h, d) {
+    const uv = geo.attributes.uv;
+    const fx = frontX * UNIT;
+    const fy = frontY * UNIT;
+    const fw = w * UNIT;
+    const fh = h * UNIT;
+    const fd = d * UNIT;
+
+    const rightX = fx - fd;
+    const leftX = fx + fw;
+    const backX = fx + 2 * fw;
+    const topY = fy - fd;
+    const bottomY = fy + fh;
+
+    function setFaceUV(faceIdx, x, y, fw2, fh2) {
+        const u0 = x / TEX_SIZE;
+        const v1 = 1 - y / TEX_SIZE;
+        const u1 = (x + fw2) / TEX_SIZE;
+        const v0 = 1 - (y + fh2) / TEX_SIZE;
+        const s = faceIdx * 4;
+        uv.setXY(s + 0, u0, v1);
+        uv.setXY(s + 1, u1, v1);
+        uv.setXY(s + 2, u0, v0);
+        uv.setXY(s + 3, u1, v0);
+    }
+    setFaceUV(0, rightX, fy, fd, fh);
+    setFaceUV(1, leftX, fy, fd, fh);
+    setFaceUV(2, fx, topY, fw, fd);
+    setFaceUV(3, fx, bottomY, fw, fd);
+    setFaceUV(4, fx, fy, fw, fh);
+    setFaceUV(5, backX, fy, fw, fh);
+    uv.needsUpdate = true;
+}
+
+// ================== СЦЕНА ==================
+const modelCanvasEl = document.getElementById('modelCanvas');
+const rightPanel = document.getElementById('right');
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1e1e1e);
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+const renderer = new THREE.WebGLRenderer({ canvas: modelCanvasEl, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.7);
+dirLight.position.set(3, 5, 4);
+scene.add(dirLight);
+const backLight = new THREE.DirectionalLight(0xffffff, 0.3);
+backLight.position.set(-3, 2, -3);
+scene.add(backLight);
+
+// ================== ТЕКСТУРА ==================
+let skinTexture = new THREE.CanvasTexture(skinCanvas);
+skinTexture.magFilter = THREE.NearestFilter;
+skinTexture.minFilter = THREE.NearestFilter;
+skinTexture.generateMipmaps = false;
+skinTexture.colorSpace = THREE.SRGBColorSpace;
+
+function refreshTexture() {
+    skinTexture.needsUpdate = true;
+    redrawMiniMap();
+}
+
+// ================== МОДЕЛЬ ==================
+const allMeshes = [];
+const modelGroup = new THREE.Group();
+scene.add(modelGroup);
+
+function buildModel() {
+    while (modelGroup.children.length) modelGroup.remove(modelGroup.children[0]);
+    allMeshes.length = 0;
+
+    const matHead = new THREE.MeshStandardMaterial({ map: skinTexture });
+    const matBody = new THREE.MeshStandardMaterial({ map: skinTexture });
+    const matArm  = new THREE.MeshStandardMaterial({ map: skinTexture });
+    const matLeg  = new THREE.MeshStandardMaterial({ map: skinTexture });
+
+    // Размеры как у Стива (в юнитах сцены)
+    const headW = 0.5, headH = 0.5, headD = 0.5;
+    const torsoW = 0.5, torsoH = 0.75, torsoD = 0.25;
+    const armW = 0.25, armH = 0.75, armD = 0.25;
+    const legW = 0.25, legH = 0.75, legD = 0.25;
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(headW, headH, headD), matHead);
+    head.position.y = legH + torsoH + headH / 2;
+    applyMinecraftUV(head.geometry, 8, 8, 8, 8, 8);
+    modelGroup.add(head); allMeshes.push(head);
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(torsoW, torsoH, torsoD), matBody);
+    torso.position.y = legH + torsoH / 2;
+    applyMinecraftUV(torso.geometry, 20, 20, 8, 12, 4);
+    modelGroup.add(torso); allMeshes.push(torso);
+
+    const armGeo = new THREE.BoxGeometry(armW, armH, armD);
+    armGeo.translate(0, -armH / 2, 0);
+
+    // Левая рука (со стороны игрока). В Minecraft "left arm" идёт с 36,52
+    const leftArm = new THREE.Mesh(armGeo.clone(), matArm);
+    leftArm.position.set(-torsoW / 2 - armW / 2, legH + torsoH, 0);
+    applyMinecraftUV(leftArm.geometry, 36, 52, 4, 12, 4);
+    modelGroup.add(leftArm); allMeshes.push(leftArm);
+
+    // Правая рука
+    const rightArm = new THREE.Mesh(armGeo.clone(), matArm);
+    rightArm.position.set(torsoW / 2 + armW / 2, legH + torsoH, 0);
+    applyMinecraftUV(rightArm.geometry, 44, 20, 4, 12, 4);
+    modelGroup.add(rightArm); allMeshes.push(rightArm);
+
+    const legGeo = new THREE.BoxGeometry(legW, legH, legD);
+    legGeo.translate(0, -legH / 2, 0);
+
+    // Левая нога
+    const leftLeg = new THREE.Mesh(legGeo.clone(), matLeg);
+    leftLeg.position.set(-legW / 2, legH, 0);
+    applyMinecraftUV(leftLeg.geometry, 20, 52, 4, 12, 4);
+    modelGroup.add(leftLeg); allMeshes.push(leftLeg);
+
+    // Правая нога
+    const rightLeg = new THREE.Mesh(legGeo.clone(), matLeg);
+    rightLeg.position.set(legW / 2, legH, 0);
+    applyMinecraftUV(rightLeg.geometry, 4, 20, 4, 12, 4);
+    modelGroup.add(rightLeg); allMeshes.push(rightLeg);
+
+    modelGroup.position.y = -0.6;
+}
+
+buildModel();
+
+// ================== РИСОВАНИЕ ПО МОДЕЛИ ==================
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+
+let currentTool = 'pen';
+let isDrawing = false;
+let isRotating = false;
+let lastX = 0, lastY = 0;
+let rotY = 0, camZ = 4.5;
+
+// Находим UV-координаты пересечения
+function getUVHit(clientX, clientY) {
+    const rect = modelCanvasEl.getBoundingClientRect();
+    mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(mouse, camera);
+    const hits = raycaster.intersectObjects(allMeshes);
+    if (!hits.length) return null;
+    const hit = hits[0];
+    if (!hit.uv) return null;
+
+    let u = hit.uv.x;
+    let v = hit.uv.y;
+    // В three.js v снизу вверх, canvas — сверху вниз
+    const px = Math.floor(u * TEX_SIZE);
+    const py = Math.floor((1 - v) * TEX_SIZE);
+
+    // Округляем к "пикселям Minecraft"
+    const bx = Math.floor(px / UNIT) * UNIT;
+    const by = Math.floor(py / UNIT) * UNIT;
+
+    return { bx, by };
+}
+
+function paintAt(clientX, clientY, erase) {
+    const hit = getUVHit(clientX, clientY);
+    if (!hit) return;
+    const { bx, by } = hit;
+    if (bx < 0 || by < 0 || bx >= TEX_SIZE || by >= TEX_SIZE) return;
+    sctx.fillStyle = erase ? '#000000' : document.getElementById('colorPicker').value;
+    sctx.fillRect(bx, by, UNIT, UNIT);
+    refreshTexture();
+}
+
+function pickAt(clientX, clientY) {
+    const hit = getUVHit(clientX, clientY);
+    if (!hit) return;
+    const { bx, by } = hit;
+    const data = sctx.getImageData(bx, by, 1, 1).data;
+    const hex = '#' + [data[0], data[1], data[2]].map(c => c.toString(16).padStart(2, '0')).join('');
+    document.getElementById('colorPicker').value = hex;
+}
+
+// ================== МЫШЬ ==================
+modelCanvasEl.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (currentTool === 'pick') {
+        pickAt(e.clientX, e.clientY);
+        return;
+    }
+    const hit = getUVHit(e.clientX, e.clientY);
+    if (hit) {
+        isDrawing = true;
+        paintAt(e.clientX, e.clientY, currentTool === 'eraser');
+    } else {
+        isRotating = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+    }
+});
+
+window.addEventListener('mousemove', (e) => {
+    if (isDrawing) {
+        paintAt(e.clientX, e.clientY, currentTool === 'eraser');
+    } else if (isRotating) {
+        rotY += (e.clientX - lastX) * 0.01;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        modelGroup.rotation.y = rotY;
+    }
+});
+
+window.addEventListener('mouseup', () => {
+    isDrawing = false;
+    isRotating = false;
+});
+
+modelCanvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
+
+modelCanvasEl.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    camZ += e.deltaY * 0.005;
+    camZ = Math.max(2, Math.min(10, camZ));
+}, { passive: false });
+
+// ================== UI ==================
+document.getElementById('toolPen').addEventListener('click', () => {
+    currentTool = 'pen';
+    document.querySelectorAll('#top button').forEach(b => b.classList.remove('active'));
+    document.getElementById('toolPen').classList.add('active');
+});
+document.getElementById('toolEraser').addEventListener('click', () => {
+    currentTool = 'eraser';
+    document.querySelectorAll('#top button').forEach(b => b.classList.remove('active'));
+    document.getElementById('toolEraser').classList.add('active');
+});
+document.getElementById('toolPick').addEventListener('click', () => {
+    currentTool = 'pick';
+    document.querySelectorAll('#top button').forEach(b => b.classList.remove('active'));
+    document.getElementById('toolPick').classList.add('active');
+});
+
+document.getElementById('uploadBtn').addEventListener('click', () => {
+    document.getElementById('fileInput').click();
+});
+
+document.getElementById('fileInput').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+        sctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
+        sctx.fillStyle = '#000000';
+        sctx.fillRect(0, 0, TEX_SIZE, TEX_SIZE);
+        sctx.drawImage(img, 0, 0, TEX_SIZE, TEX_SIZE);
+        refreshTexture();
+        document.getElementById('status').textContent = 'Загружено: ' + file.name + ' (' + img.width + '×' + img.height + ')';
+        URL.revokeObjectURL(url);
+    };
+    img.src = url;
+});
+
+document.getElementById('downloadBtn').addEventListener('click', () => {
+    const link = document.createElement('a');
+    link.download = 'my_skin_512.png';
+    link.href = skinCanvas.toDataURL('image/png');
+    link.click();
+});
+
+// ================== РАЗМЕРЫ ==================
+function resize() {
+    const w = rightPanel.clientWidth;
+    const h = rightPanel.clientHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+// ================== ЦИКЛ ==================
+function animate() {
+    requestAnimationFrame(animate);
+    camera.position.set(Math.sin(0) * camZ, 1.0, Math.cos(0) * camZ);
+    camera.lookAt(0, 0.1, 0);
+    renderer.render(scene, camera);
+}
+
+redrawMiniMap();
+resize();
+animate();
+</script>
+
+</body>
+</html>

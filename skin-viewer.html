@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Skin Viewer — mcskins</title>
+<style>
+body{margin:0;overflow:hidden;background:#2a2a3a;cursor:grab;font-family:'Trebuchet MS',Arial}
+body:active{cursor:grabbing}
+#info{position:absolute;top:16px;left:16px;color:#fff;font-size:14px;text-shadow:1px 1px 2px #000;pointer-events:none;line-height:20px}
+#info b{color:#7ad97a}
+#loadBtn{position:absolute;top:16px;right:16px;background:#26b8a0;color:#fff;border:none;padding:12px 24px;font-size:16px;font-weight:bold;border-radius:6px;cursor:pointer;font-family:inherit;box-shadow:0 4px 12px rgba(0,0,0,0.4);z-index:10}
+#loadBtn:hover{background:#2fd1b7}
+#err{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:#ff5a5a;background:rgba(0,0,0,0.85);padding:20px 30px;border-radius:8px;font-size:16px;display:none;text-align:center;max-width:500px;line-height:22px;z-index:9}
+#hint{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);color:#fff;font-size:14px;background:rgba(0,0,0,0.6);padding:8px 16px;border-radius:6px;z-index:9}
+</style>
+</head>
+<body>
+
+<div id="info">
+<b>Skin Viewer — твоя развёртка</b><br>
+ЛКМ — крутить<br>
+Колёсико — зум
+</div>
+
+<button id="loadBtn">📁 Выбрать skin.png.png</button>
+
+<div id="err">
+<b>Что-то пошло не так</b><br><br>
+<span id="errText"></span>
+</div>
+
+<div id="hint">← Нажми кнопку справа и выбери свой файл skin.png.png</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ================== НАСТРОЙКИ РАЗВЁРТКИ ==================
+// Размер всего файла (пиксели)
+const TEX_SIZE = 512;
+
+// Координаты квадратов на развёртке (X, Y) — от левого верхнего угла
+// Размер каждого квадрата в пикселях
+const TILE = 128;
+
+const UV_ZONES = {
+    head:  { x: 0,   y: 0   },
+    leg1:  { x: 0,   y: 130 },
+    body:  { x: 130, y: 130 },
+    leg2:  { x: 128, y: 388 },
+    arm2:  { x: 258, y: 386 }
+    // Рука 1 — рядом с телом (берём правую часть квадрата body)
+};
+// ==========================================================
+
+// ==== Сцена ====
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a2a3a);
+
+const camera = new THREE.PerspectiveCamera(35, innerWidth/innerHeight, 0.1, 100);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+const light = new THREE.DirectionalLight(0xffffff, 0.7);
+light.position.set(2, 4, 3);
+scene.add(light);
+const light2 = new THREE.DirectionalLight(0x88bbff, 0.3);
+light2.position.set(-3, 2, -2);
+scene.add(light2);
+
+// ==== UV на куб — натягивает ОДИН квадрат на все 6 граней ====
+function applySquareUV(geo, px, py, tile){
+    const uv = geo.attributes.uv;
+    const u0 = px / TEX_SIZE;
+    const v0 = 1 - py / TEX_SIZE;
+    const u1 = (px + tile) / TEX_SIZE;
+    const v1 = 1 - (py + tile) / TEX_SIZE;
+
+    for (let face = 0; face < 6; face++){
+        const s = face * 4;
+        uv.setXY(s + 0, u0, v1);
+        uv.setXY(s + 1, u1, v1);
+        uv.setXY(s + 2, u0, v0);
+        uv.setXY(s + 3, u1, v0);
+    }
+    uv.needsUpdate = true;
+}
+
+// ==== Модель ====
+let modelGroup = null;
+
+function buildModel(tex){
+    const g = new THREE.Group();
+
+    const matHead  = new THREE.MeshStandardMaterial({ map: tex });
+    const matBody  = new THREE.MeshStandardMaterial({ map: tex });
+    const matArm   = new THREE.MeshStandardMaterial({ map: tex });
+    const matLeg   = new THREE.MeshStandardMaterial({ map: tex });
+
+    // Пропорции как у зомби из твоей игры
+    const headW = 0.5, headH = 0.5, headD = 0.5;
+    const torsoW = 0.5, torsoH = 0.75, torsoD = 0.25;
+    const armW = 0.25, armH = 0.75, armD = 0.25;
+    const legW = 0.25, legH = 0.75, legD = 0.25;
+
+    // Голова
+    const headGeo = new THREE.BoxGeometry(headW, headH, headD);
+    applySquareUV(headGeo, UV_ZONES.head.x, UV_ZONES.head.y, TILE);
+    const head = new THREE.Mesh(headGeo, matHead);
+    head.position.y = legH + torsoH + headH/2;
+    g.add(head);
+
+    // Тело
+    const bodyGeo = new THREE.BoxGeometry(torsoW, torsoH, torsoD);
+    applySquareUV(bodyGeo, UV_ZONES.body.x, UV_ZONES.body.y, TILE);
+    const body = new THREE.Mesh(bodyGeo, matBody);
+    body.position.y = legH + torsoH/2;
+    g.add(body);
+
+    // Рука 1 (левая) — берём верхнюю правую часть квадрата body
+    const arm1Geo = new THREE.BoxGeometry(armW, armH, armD);
+    applySquareUV(arm1Geo, UV_ZONES.body.x + TILE/2, UV_ZONES.body.y, TILE/2);
+    const arm1 = new THREE.Mesh(arm1Geo, matArm);
+    arm1.position.set(-torsoW/2 - armW/2, legH + torsoH - armH/2, 0);
+    g.add(arm1);
+
+    // Рука 2 (правая)
+    const arm2Geo = new THREE.BoxGeometry(armW, armH, armD);
+    applySquareUV(arm2Geo, UV_ZONES.arm2.x, UV_ZONES.arm2.y, TILE);
+    const arm2 = new THREE.Mesh(arm2Geo, matArm);
+    arm2.position.set(torsoW/2 + armW/2, legH + torsoH - armH/2, 0);
+    g.add(arm2);
+
+    // Нога 1 (левая)
+    const leg1Geo = new THREE.BoxGeometry(legW, legH, legD);
+    applySquareUV(leg1Geo, UV_ZONES.leg1.x, UV_ZONES.leg1.y, TILE);
+    const leg1 = new THREE.Mesh(leg1Geo, matLeg);
+    leg1.position.set(-legW/2, legH/2, 0);
+    g.add(leg1);
+
+    // Нога 2 (правая)
+    const leg2Geo = new THREE.BoxGeometry(legW, legH, legD);
+    applySquareUV(leg2Geo, UV_ZONES.leg2.x, UV_ZONES.leg2.y, TILE);
+    const leg2 = new THREE.Mesh(leg2Geo, matLeg);
+    leg2.position.set(legW/2, legH/2, 0);
+    g.add(leg2);
+
+    return g;
+}
+
+// ==== Загрузка через кнопку ====
+const loadBtn = document.getElementById('loadBtn');
+const hintEl = document.getElementById('hint');
+const errEl = document.getElementById('err');
+const errText = document.getElementById('errText');
+
+loadBtn.addEventListener('click', ()=>{
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/*';
+    input.onchange = (e)=>{
+        const file = e.target.files[0];
+        if (!file){
+            errText.textContent = 'Файл не выбран.';
+            errEl.style.display = 'block';
+            return;
+        }
+        const url = URL.createObjectURL(file);
+        const loader = new THREE.TextureLoader();
+        loader.load(
+            url,
+            (tex)=>{
+                tex.magFilter = THREE.NearestFilter;
+                tex.minFilter = THREE.NearestFilter;
+                tex.generateMipmaps = false;
+                tex.colorSpace = THREE.SRGBColorSpace;
+
+                if (modelGroup) scene.remove(modelGroup);
+                modelGroup = buildModel(tex);
+                modelGroup.position.y = -1.0;
+                scene.add(modelGroup);
+
+                hintEl.textContent = '✓ Загружено: ' + file.name + ' (' + tex.image.width + '×' + tex.image.height + ')';
+                errEl.style.display = 'none';
+            },
+            undefined,
+            ()=>{
+                errText.textContent = 'Не удалось прочитать файл как текстуру.';
+                errEl.style.display = 'block';
+            }
+        );
+    };
+    input.click();
+});
+
+// ==== Управление мышью ====
+let isDown = false;
+let lastX = 0, lastY = 0;
+let rotY = 0, rotX = 0.2;
+let zoom = 4.5;
+
+renderer.domElement.addEventListener('mousedown', (e)=>{
+    isDown = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+});
+window.addEventListener('mouseup', ()=>{ isDown = false; });
+window.addEventListener('mousemove', (e)=>{
+    if (!isDown) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    rotY += dx * 0.01;
+    rotX += dy * 0.01;
+    rotX = Math.max(-1.2, Math.min(1.2, rotX));
+});
+renderer.domElement.addEventListener('wheel', (e)=>{
+    e.preventDefault();
+    zoom += e.deltaY * 0.005;
+    zoom = Math.max(2, Math.min(12, zoom));
+}, { passive: false });
+
+// ==== Цикл ====
+function animate(){
+    requestAnimationFrame(animate);
+    const targetY = 0.9;
+    camera.position.x = Math.sin(rotY) * zoom;
+    camera.position.z = Math.cos(rotY) * zoom;
+    camera.position.y = targetY + Math.sin(rotX) * zoom;
+    camera.lookAt(0, targetY, 0);
+    renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', ()=>{
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
