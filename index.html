@@ -613,7 +613,9 @@ player.add(camera);
 camera.position.set(0, 0.9, 0);// ==========================================
 // МУЛЬТИПЛЕЕР (WebSocket)
 // ==========================================
-const socket = new WebSocket('ws://localhost:3000');
+const socket = new 
+WebSocket('wss://p18449-a53336.a4.d-f.pw/');
+
 let myId = null;
 const otherPlayers = {};
 const otherPlayersNames = {};
